@@ -19,6 +19,7 @@ interface Props {
   activeSessions?: Map<number, boolean>
   attention?: Map<number, boolean>
   waiting?: Map<number, boolean>
+  hibernated?: Set<number>
   spinnerFrame?: number
   maxWidth?: number
   // The session shown in the second pane, when a split is open. It's on screen
@@ -87,7 +88,7 @@ function visibleWindow(widths: number[], focus: number, maxWidth: number, extraR
   return [start, end]
 }
 
-export function SessionList({ entries, activeId, highlightedIdx, isInsert, onSelect, onDelete, onAdd, onToggleGroup, onToggleAll, groupCount = 0, allCollapsed = false, activeSessions, attention, waiting, dirty, spinnerFrame = 0, maxWidth, splitId }: Props) {
+export function SessionList({ entries, activeId, highlightedIdx, isInsert, onSelect, onDelete, onAdd, onToggleGroup, onToggleAll, groupCount = 0, allCollapsed = false, activeSessions, attention, waiting, hibernated, dirty, spinnerFrame = 0, maxWidth, splitId }: Props) {
   const c = config.colors
   const total = entries.reduce((a, e) => a + entrySessions(e).length, 0)
   const multi = total > 1
@@ -112,7 +113,7 @@ export function SessionList({ entries, activeId, highlightedIdx, isInsert, onSel
     return {
       busy, needsAttention, waitingHere,
       dotColor: busy ? c.busy : needsAttention ? c.attention : waitingHere ? c.waiting : c.idleDot,
-      glyph: busy ? SPINNER[spinnerFrame % SPINNER.length] : needsAttention || waitingHere ? "●" : "○",
+      glyph: busy ? SPINNER[spinnerFrame % SPINNER.length] : hibernated?.has(s.id) ? "z" : needsAttention || waitingHere ? "●" : "○",
     }
   }
 
@@ -193,7 +194,7 @@ export function SessionList({ entries, activeId, highlightedIdx, isInsert, onSel
         <text style={{ fg: e.color, marginRight: 1 }}>▸</text>
         <text style={{ fg: accent }}>{e.label}</text>
         <text style={{ fg: dotColor, marginLeft: 1 }}>
-          {busy ? SPINNER[spinnerFrame % SPINNER.length] : needsAttention || waitingHere ? "●" : "○"}
+          {busy ? SPINNER[spinnerFrame % SPINNER.length] : e.sessions.every(s => hibernated?.has(s.id)) ? "z" : needsAttention || waitingHere ? "●" : "○"}
         </text>
         <text style={{ fg: "#555555", marginLeft: 1 }}>{e.sessions.length}</text>
       </box>

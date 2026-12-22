@@ -7,7 +7,7 @@ Each session is an independent `claude` process running in a PTY, so conversatio
 ## Features
 
 - **Multiple Claude sessions** as browser-style tabs in a top bar
-- **Per-session status indicator** — animated spinner while Claude is generating, a cyan dot when it's finished and waiting for your input, and a gold dot on background tabs that need attention (distinguishes "still working" from "waiting for you")
+- **Per-session status indicator** — animated spinner while Claude is generating, a cyan dot when it's finished and waiting for your input, and a gold dot on background tabs that need attention (distinguishes "still working" from "waiting for you"); background tabs idle for 10 minutes are hibernated (process stopped, resumed on revisit)
 - **Attention signals** — a tab lights up gold when its session finishes a turn or rings the bell while you're viewing another tab; switching to it clears the flag
 - **Tab-bar overflow** — when tabs exceed the terminal width, they window around the highlighted one with `‹N` / `N›` chevrons showing how many are hidden (click a chevron to reveal them)
 - **Status-bar context** — the bottom bar shows the active session's directory, git branch, and live state (`working…` / `waiting for input`)
@@ -335,9 +335,14 @@ Beyond that, selection is drawn to suit the tab:
 Each tab carries a status marker:
 
 - `⠋` green spinner = streaming (Claude is generating)
-- `●` cyan = finished its turn, waiting for your input
+- `●` cyan = finished its turn, waiting for your input — read from the title Claude Code sets (`✳` idle, a spinner while working), so redraws while idle don't count as a turn
 - `●` gold = wants attention (finished on a tab you weren't viewing)
 - `○` dim = idle
+- `z` = hibernated (see below) — dim, or gold if it finished a turn you haven't looked at yet
+
+### Hibernation
+
+A Claude tab that has been off screen with no output for 10 minutes — no turn in progress, nothing streaming — has its `claude` process stopped, so it costs no memory or CPU. The tab stays and is marked `z`; switching back to it resumes the same conversation (`claude --resume`). An unread finished turn survives hibernation: the `z` turns gold. Shell tabs are never hibernated, since a shell has nothing to resume and may be running a quiet job. Tune or disable it with `timing.hibernateMs` (`0` = never).
 
 A `▍` bar in a session's color appears at the left of the tab when it has a color tag (`c` to cycle), and `◧` marks the session showing in the other split pane.
 
@@ -527,7 +532,7 @@ On first run, `csm` writes a config file with defaults to `~/.claude-sessions-ma
 |---------|------|---------|
 | `theme` | `dark`, `light`, `solarized` | A named color preset used as the base palette |
 | `colors` | `active`, `highlight`, `attention`, `waiting`, `busy`, `idleDot`, `name`, `border`, `branch`, `cwd`, `dirty`, `deleted` | Hex colors for tab, status-bar and changes-panel elements |
-| `timing` | `idleMs`, `waitingMs`, `gitPollMs` | Silence before the spinner stops; sustained silence before a turn counts as "waiting for input"; how often git branches are re-read |
+| `timing` | `idleMs`, `waitingMs`, `gitPollMs`, `hibernateMs` | Silence before the spinner stops; sustained silence before a turn counts as "waiting for input"; how often git branches are re-read; off-screen silence before a Claude tab is hibernated (default 600000, `0` disables) |
 | `behavior` | `showCwd`, `showBranch`, `splitLayout`, `showDirty`, `worktreeRoot`, `shell` | Toggle the directory / git branch in the status bar and the `✱` dirty markers; `splitLayout` is `"side-by-side"` or `"stacked"` (also set by `S`); `worktreeRoot` is where `w` puts new worktrees (default: beside the repo); `shell` is the command `T` runs (default: `$SHELL`) |
 | `groups` | `"1"` – `"7"` | Display names for the color groups, keyed by tag index in the order `c` cycles them; titles the group tab and shows in the status bar |
 

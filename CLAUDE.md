@@ -32,7 +32,10 @@ into an off-screen grid, then copied into the terminal box each frame.
   `spawnSession(id, cols, rows, onUpdate, opts)` runs `claude
   --session-id|--resume <uuid>` — or `shellCommand()` for a shell tab — in the
   saved cwd. `onSessionWaiting` is the hook the git reads fire on.
-  `killSession`.
+  `killSession`. `hibernateStale` (swept from App every 30s) kills claude tabs
+  that are off screen and silent past `timing.hibernateMs`, adding them to
+  `hibernated`; App drops them from `spawnedIds`, so showing the tab again
+  respawns it with `--resume`.
 - **`src/render.ts`** — `paintXterm(buffer, box, xterm)`: copies the xterm grid
   into the OpenTUI box region. Called from the box's `renderAfter`.
 - **`src/colors.ts`** — adapts xterm's packed cell colors → OpenTUI `RGBA`

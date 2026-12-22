@@ -20,6 +20,12 @@ export const waiting = new Map<number, boolean>()
 // True when a session entered the waiting state while you were looking at a
 // DIFFERENT tab — i.e. it wants your attention. Cleared by setVisibleSessions.
 export const attention = new Map<number, boolean>()
+// Sessions whose process was stopped for being idle in the background (see
+// hibernateStale). The tab stays; revisiting it respawns with --resume.
+export const hibernated = new Set<number>()
+// Last moment each live session showed output or was on screen — the clock
+// hibernation measures staleness against.
+const lastActive = new Map<number, number>()
 const idleTimers = new Map<number, ReturnType<typeof setTimeout>>()
 const waitingTimers = new Map<number, ReturnType<typeof setTimeout>>()
 
@@ -31,6 +37,10 @@ let visibleIds = new Set<number>()
 // Called by the UI whenever the set of on-screen sessions changes. Becoming
 // visible also acknowledges (clears) a session's pending attention flag.
 export function setVisibleSessions(ids: number[]) {
+  // Leaving the screen restarts the staleness clock: a tab you just looked
+  // away from is not stale, however long ago it last printed.
+  const now = Date.now()
+  for (const id of visibleIds) lastActive.set(id, now)
   visibleIds = new Set(ids)
   for (const id of ids) attention.delete(id)
 }
@@ -121,6 +131,8 @@ function outerEnv(): Record<string, string> {
 }
 
 export function spawnSession(id: number, cols: number, rows: number, onUpdate: () => void, opts: SpawnOpts) {
+  hibernated.delete(id)
+  lastActive.set(id, Date.now())
   const xterm = new XTerm({ cols, rows, allowProposedApi: true })
   pinnedToBottom.add(id)
   const pty = new Bun.Terminal({
@@ -128,7 +140,11 @@ export function spawnSession(id: number, cols: number, rows: number, onUpdate: (
     data(_t: any, data: Uint8Array) {
       xterm.write(data, () => {
         session.hasData = true
+        lastActive.set(id, Date.now())
         if (pinnedToBottom.has(id)) xterm.scrollToBottom()
+        // Claude announces its state in the title (see onTitleChange below);
+        // once it has, output is just repainting and says nothing about turns.
+        if (titleState) { onUpdate(); return }
         // Output resumed: back to "working", clear any waiting flag. Mark active
         // only on the rising edge so React re-renders once, not per byte.
         if (!activity.get(id)) { activity.set(id, true); onUpdate() }
@@ -154,6 +170,38 @@ export function spawnSession(id: number, cols: number, rows: number, onUpdate: (
   // "needs you" signal — enter the waiting state immediately.
   if (typeof xterm.onBell === "function") {
     xterm.onBell(() => markWaiting(id, onUpdate))
+  }
+  // Claude Code keeps the terminal title in step with its turn: "✳ <topic>"
+  // when idle, a spinner glyph ("◐ <topic>") while working. That is the
+  // reliable signal; guessing from output silence is not, since idle repaints
+  // (a hint clearing, typed text echoing back) look like a turn that started
+  // and finished, flipping the tab to busy and re-raising attention on a tab
+  // you had already read. Silence remains the fallback for shell tabs and for
+  // a claude that never sets a title.
+  let titleState: "working" | "idle" | null = null
+  if (opts.kind !== "shell" && typeof xterm.onTitleChange === "function") {
+    xterm.onTitleChange((title: string) => {
+      const next = /^[^\p{L}\p{N}\s✳]\s/u.test(title) ? "working" : "idle"
+      const prev = titleState
+      titleState = next
+      if (prev === null) {
+        // Hand over from the silence heuristic: its timers would fight us.
+        clearTimeout(idleTimers.get(id)); idleTimers.delete(id)
+        clearTimeout(waitingTimers.get(id)); waitingTimers.delete(id)
+      }
+      if (next === prev) return
+      if (next === "working") {
+        activity.set(id, true)
+        waiting.set(id, false)
+        onUpdate()
+      } else {
+        activity.set(id, false)
+        onUpdate()
+        // Only a real turn ending means "waiting for you"; the first idle title
+        // at startup is not one.
+        if (prev === "working") markWaiting(id, onUpdate)
+      }
+    })
   }
   // xterm.js answers terminal queries (device attributes, cursor position
   // reports, …) on `onData`. Without this wire-back, anything the child asks
@@ -205,6 +253,7 @@ export function spawnSession(id: number, cols: number, rows: number, onUpdate: (
     waitingTimers.delete(id)
     activity.set(id, false)
     waiting.set(id, false)
+    lastActive.delete(id)
     const what = opts.kind === "shell" ? "shell" : "claude"
     xterm.write(`\r\n\x1b[1;31m[${what} exited (code ${code})]\x1b[0m press Enter to restart\r\n`, () => {
       if (pinnedToBottom.has(id)) xterm.scrollToBottom()
@@ -214,6 +263,7 @@ export function spawnSession(id: number, cols: number, rows: number, onUpdate: (
 }
 
 export function killSession(id: number) {
+  hibernated.delete(id)
   const s = ptySessions.get(id)
   if (!s) return
   try { s.proc.kill() } catch { }
@@ -228,4 +278,29 @@ export function killSession(id: number) {
   activity.delete(id)
   waiting.delete(id)
   attention.delete(id)
+  lastActive.delete(id)
+}
+
+// Stop every claude session that has been off screen and silent for `afterMs`,
+// freeing its process and xterm buffer entirely. Silent means no output at all:
+// while Claude works its spinner and "esc to interrupt" timer repaint every
+// second, so a turn in progress never qualifies. Shell tabs are left alone —
+// they have nothing to resume and may be running a quiet job. Returns the ids
+// stopped; the caller lets them respawn (with --resume) when next shown.
+export function hibernateStale(afterMs: number, kinds: Map<number, SessionKind | undefined>): number[] {
+  if (afterMs <= 0) return []
+  const now = Date.now()
+  const stopped: number[] = []
+  for (const [id, s] of ptySessions) {
+    if (visibleIds.has(id) || s.exited || activity.get(id)) continue
+    if ((kinds.get(id) ?? "claude") !== "claude") continue
+    if (now - (lastActive.get(id) ?? now) < afterMs) continue
+    // An unseen finished turn should still show gold after the process is gone.
+    const wanted = attention.get(id)
+    killSession(id)
+    if (wanted) attention.set(id, true)
+    hibernated.add(id)
+    stopped.push(id)
+  }
+  return stopped
 }

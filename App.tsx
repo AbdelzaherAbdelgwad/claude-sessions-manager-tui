@@ -3,7 +3,7 @@ import { createCliRenderer, LayoutEvents, type BoxRenderable } from "@opentui/co
 import { createRoot } from "@opentui/react"
 import { paintXterm } from "./src/render"
 import { setHostPalette } from "./src/colors"
-import { ptySessions, spawnSession, killSession, pinnedToBottom, activity, waiting, attention, setVisibleSessions, sessionEnv, onSessionWaiting } from "./src/pty"
+import { ptySessions, spawnSession, killSession, pinnedToBottom, activity, waiting, attention, setVisibleSessions, sessionEnv, onSessionWaiting, hibernateStale, hibernated } from "./src/pty"
 import type { Mode, NavEntry, Session, SessionKind } from "./src/types"
 import type { SessionStatus } from "./src/components/StatusBar"
 import { config, applyTheme, setColor, isHexColor, themeNames, setBehavior, setGroupName, type SplitLayout } from "./src/config"
@@ -352,6 +352,25 @@ function App() {
     }, 80)
     return () => clearInterval(interval)
   }, [anyActive])
+
+  // ── Hibernate stale background tabs ───────────────────────────────────────
+  // A claude tab off screen and silent for timing.hibernateMs has its process
+  // stopped. Dropping it from spawnedIds is all a wake-up needs: the next time
+  // a pane shows it, syncSession spawns it again and it resumes the conversation.
+
+  useEffect(() => {
+    const ms = config.timing.hibernateMs
+    if (!(ms > 0)) return
+    const t = setInterval(() => {
+      const kinds = new Map(sessionsRef.current.map(s => [s.id, s.kind]))
+      const stopped = hibernateStale(ms, kinds)
+      if (stopped.length === 0) return
+      for (const id of stopped) spawnedIds.current.delete(id)
+      setTerminalUpdate(n => n + 1)
+      renderer.requestRender()
+    }, Math.min(30_000, ms))
+    return () => clearInterval(t)
+  }, [])
 
   // ── Persist tabs (debounced) ───────────────────────────────────────────────
 
@@ -1808,6 +1827,7 @@ function App() {
             onAdd={() => addSession()}
             activeSessions={activity}
             attention={attention}
+            hibernated={hibernated}
             waiting={waiting}
             spinnerFrame={spinnerFrame}
             maxWidth={termWidth}
